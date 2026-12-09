@@ -50,10 +50,22 @@ manual save       2026-12-09 Mazda MX5 Cup Interlagos manual.acreplay
 
 ## Install
 
-Copy this folder to `assettocorsa/apps/lua/RaceSaver/`, then enable it from the
-in-game apps list. The **Enabled** tick box in its settings window turns the
-automatic saving off; the manual button keeps working either way.
+Download the `.zip` from the **[latest release](https://github.com/nevereasyland/RaceSaver/releases/latest)**
+— it already contains the whole app, nothing else to fetch.
 
+**With Content Manager (easiest):** drag the downloaded zip anywhere onto the
+Content Manager window and press **Install**. It unpacks into
+`apps/lua/RaceSaver/` for you.
+
+**By hand:** extract the zip into your Assetto Corsa root folder — the one that
+contains `AssettoCorsa.exe`, usually `steamapps\common\assettocorsa` — so the
+`apps/lua/RaceSaver/` folder inside it merges with the game's own `apps`
+folder. Only `RaceSaver.lua`, `manifest.ini` and `icon.png` are needed at
+runtime; `README.md` and `LICENSE` are just documentation.
+
+Then restart AC (or refresh in Content Manager) and enable **Race Saver** from
+the in-game apps list. The **Enabled** tick box in its settings window turns the
+automatic saving off; the **Save replay now** button keeps working either way.
 
 ## Troubleshooting
 
