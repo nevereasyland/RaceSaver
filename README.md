@@ -54,21 +54,13 @@ Copy this folder to `assettocorsa/apps/lua/RaceSaver/`, then enable it from the
 in-game apps list. The **Enabled** tick box in its settings window turns the
 automatic saving off; the manual button keeps working either way.
 
+
 ## Troubleshooting
 
 Every decision is appended to `logs/RaceSaver-events.txt` (next to `ac.log` in
 your `Documents/Assetto Corsa/logs/`), which survives AC restarting — CSP
 overwrites `ac.log` on every launch, so that file is the one to read when a race
 did not get saved.
-
-## Tests
-
-```sh
-lua tests/run.lua     # offline: stubs the AC/CSP surface, uses a temp folder
-```
-
-It needs nothing but a plain Lua interpreter (5.x or LuaJIT) and never touches
-your real replay folders.
 
 ## License
 
