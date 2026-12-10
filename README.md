@@ -18,8 +18,11 @@ searchable by ID, car or track.
 ## What it does
 
 - Reads the race ID out of the server name while you are in an online session.
-- When the session finishes (results screen), asks CSP's replay library to write
-  the replay straight into `replay/` under that name — once per session.
+- Once the session finishes (results screen), waits until the car is stopped —
+  parked by you, or put in the box by the teleport-to-pits button — then asks
+  CSP's replay library to write the replay straight into `replay/` under that
+  name — once per session. The wait is deliberate: writing the whole replay
+  stutters for a moment, so it lands while the car is standing still.
 - Shows what it is doing: server, race ID, car, track, and the last result.
 - Keeps a log of every decision it made, in `logs/RaceSaver-events.txt`.
 

@@ -24,9 +24,16 @@
 -- Every decision is also appended to logs/RaceSaver-events.txt, which outlives the
 -- ac.log() lines CSP overwrites on each launch of AC.
 
-local VERSION = '3.0.0'
+local VERSION = '3.1.0'
 
 local GRACE_SECONDS = 120 -- how long a captured race ID stays usable after leaving an online session
+-- After the finish line the replay is not written straight away. The write is a
+-- synchronous dump of the whole buffer, so it stutters for a moment, and it
+-- should land once the car is out of the way: stopped, whether you parked it
+-- yourself or the teleport-to-pits button put it in the box. Online you cannot
+-- pause unless the car has stopped, and you cannot leave the server without
+-- stopping either, so a stop always turns up.
+local STOP_SPEED_KMH = 2 -- below this the car counts as stopped
 
 local settings = ac.storage({
   enabled = true,
@@ -48,6 +55,7 @@ local autoSkipReason = nil -- why the automatic save was skipped, logged once pe
 
 -- the save-the-replay-itself path
 local sessionOver = false  -- edge detector for "this session has finished"
+local awaitingSince = nil  -- when the results first appeared, for the status line
 local autoSavedAt = nil    -- when we saved this session ourselves
 local autoSaveResult = nil -- what saveReplay said about it
 
@@ -242,6 +250,18 @@ local function saveNow(tag)
   return detail, good
 end
 
+-- Whether the car is out of the way for the replay to be written: standing
+-- still. One trigger and nothing else - a stop is also the precondition for
+-- leaving an online server, so waiting for one can never wait forever. A car
+-- state we cannot read is not a reason to hold the save hostage either: write
+-- it now.
+local function clearToSave()
+  local car = ac.getCar and ac.getCar(0) or nil
+  if car == nil then return true end
+  local speed = tonumber(car.speedKmh)
+  return speed == nil or speed < STOP_SPEED_KMH
+end
+
 local function tick()
   local sim = ac.getSim()
 
@@ -252,14 +272,16 @@ local function tick()
     local over = sim.isSessionFinished == true or sim.isLookingAtSessionResults == true
     if over and not sessionOver then
       sessionOver = true
+      awaitingSince = nowSeconds()
       -- A manual mid-session save is not the final one, so start the decision
-      -- afresh: the save below runs on the same tick either way.
+      -- afresh: the save itself waits for the car to stop first.
       autoSavedAt = nil
       autoSaveResult = nil
       logEvent('session over')
     elseif not over then
       -- A new session under way: everything from the last one is stale.
       sessionOver = false
+      awaitingSince = nil
       autoSavedAt = nil
       autoSaveResult = nil
       autoSkipReason = nil
@@ -267,8 +289,12 @@ local function tick()
 
     -- One attempt per session, but only once the facts it needs are known.
     -- lastOnlineAt and the server name can land on the tick after the edge,
-    -- so this deliberately re-checks rather than latching straight away.
-    if over and autoSavedAt == nil and autoSaveResult == nil and settings.enabled then
+    -- so this deliberately re-checks rather than latching straight away. The
+    -- skip reasons are decided straight away - practice never waits on anything
+    -- - while the actual write waits for the car to be out of the way: see
+    -- clearToSave().
+    if over and autoSavedAt == nil and autoSaveResult == nil and settings.enabled
+      and awaitingSince ~= nil then
       local recentlyOnline = lastOnlineAt ~= nil and (nowSeconds() - lastOnlineAt) <= GRACE_SECONDS
       -- Only races save themselves; practice is only ever saved by hand.
       local skip
@@ -277,15 +303,17 @@ local function tick()
       elseif currentRaceId() == nil then
         skip = 'session ended, but only races are saved automatically'
       end
-      if skip == nil then
+      if skip ~= nil then
+        -- `over` stays true for as long as the results are up, so without this
+        -- guard the reason would be repeated every tick of that screen.
+        if autoSkipReason ~= skip then
+          autoSkipReason = skip
+          logEvent('auto-save skipped: ' .. skip)
+        end
+      elseif clearToSave() then
         autoSkipReason = nil
         local ok, detail = pcall(saveNow)
         autoSaveResult = ok and detail or ('save failed: ' .. tostring(detail))
-      elseif autoSkipReason ~= skip then
-        -- `over` stays true for as long as the results are up, so without this
-        -- guard the reason would be repeated every tick of that screen.
-        autoSkipReason = skip
-        logEvent('auto-save skipped: ' .. skip)
       end
     end
   end
@@ -324,6 +352,15 @@ local function statusText()
     return autoSaveResult
   end
 
+  -- Waiting for the car to stop before the replay is written: say so, or
+  -- the window sits still and looks like it has done nothing.
+  if sessionOver and awaitingSince ~= nil and autoSaveResult == nil and settings.enabled
+    and currentRaceId() ~= nil
+    and lastOnlineAt ~= nil and (nowSeconds() - lastOnlineAt) <= GRACE_SECONDS then
+    local waited = math.floor(nowSeconds() - awaitingSince)
+    return string.format('Waiting for you to stop before saving... (%d s)', waited)
+  end
+
   if lastOutcome and (nowSeconds() - lastOutcomeAt) <= 60 then
     return lastOutcome
   end
@@ -336,7 +373,7 @@ local function statusText()
 
   if id ~= nil then
     if online then
-      return 'Online with race ID ' .. id .. '; the replay is saved when the session ends.'
+      return 'Online with race ID ' .. id .. '; the replay is saved the moment you stop.'
     end
     if lastOnlineAt and (nowSeconds() - lastOnlineAt) <= GRACE_SECONDS then
       local left = math.ceil(GRACE_SECONDS - (nowSeconds() - lastOnlineAt))
@@ -358,6 +395,7 @@ end
 pcall(function()
   ac.onSessionStart(function()
     sessionOver = false
+    awaitingSince = nil
     autoSavedAt = nil
     autoSaveResult = nil
     autoSkipReason = nil
@@ -421,7 +459,8 @@ end
 function script.windowSettings()
   if ui.checkbox('Enabled', settings.enabled) then settings.enabled = not settings.enabled end
   ui.separator()
-  ui.text('Races are named with the race ID and saved when the session ends.')
+  ui.text('Races are named with the race ID and saved the moment the car stops after')
+  ui.text('the session ends - parked by yourself, or teleported to the pits.')
   ui.text('Practice has no race ID, so it is only saved by hand with the button')
   ui.text('in the main window, and is named with the date plus "manual".')
   ui.text('The replay is written into replay as soon as the session ends.')
