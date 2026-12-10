@@ -6,11 +6,8 @@ can actually find later — the race ID — the moment the session ends.
 It was written with **LFM (Low Fuel Motorsport) races** in mind, where the server
 name already carries everything needed to name the file:
 
-```
 server name   lowfuelmotorsport.com | 345977|1
-saved as      345977 Mazda MX5 Cup GP Endurance - Interlagos.acreplay
-```
-
+Race saved as      `345977 Mazda MX5 Cup GP Endurance - Interlagos.acreplay`
 Instead of `AC_091226-161203_R_ks_mazda_mx5_cup_vhe_interlagos_acf_gp_lfm.acreplay`,
 you get the race number first, so the folder sorts by race and every replay is
 searchable by ID, car or track.
@@ -32,10 +29,12 @@ Practice servers carry no race ID, so **nothing is saved automatically** — you
 save those by hand with the **Save replay now** button in the window, and they
 come out with `manual` on the end:
 
-```
+
 practice server   lowfuelmotorsport.com | Mazda Cup | DRY Practice 3 EU | S24W9 #LFMPREU
 manual save       2026-12-09 Mazda MX5 Cup Interlagos manual.acreplay
-```
+
+Qualifying is not kept: only races are saved. Its replay still lands in
+`replay/temp` as the game's own autosave, so it is there if you ever want it.
 
 ## What it never does
 
@@ -43,6 +42,7 @@ manual save       2026-12-09 Mazda MX5 Cup Interlagos manual.acreplay
   fails, AC's own autosave file stays exactly where AC put it, under the name AC
   gave it, for you to find.
 - Never saves a local/offline session.
+- **Never saves a qualifying session.** Only races save themselves.
 - Never writes a file it cannot name.
 
 ## Requirements
@@ -69,6 +69,11 @@ runtime; `README.md` and `LICENSE` are just documentation.
 Then restart AC (or refresh in Content Manager) and enable **Race Saver** from
 the in-game apps list. The **Enabled** tick box in its settings window turns the
 automatic saving off; the **Save replay now** button keeps working either way.
+
+**Keep autosave on as a fail-safe.** RaceSaver writes the replay itself, but the
+game's own autosave into `replay/temp` is still there if anything ever goes
+wrong — leave `[AUTOSAVE] ENABLED=1` in `cfg/replay.ini`, where `RACE=2` keeps
+just the last couple of races as backup.
 
 ## Troubleshooting
 

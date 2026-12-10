@@ -12,6 +12,10 @@
 --   practice server : lowfuelmotorsport.com | Mazda Cup | DRY Practice 3 EU | S24W9 #LFMPREU
 --   manual save     : 2026-12-09 Mazda MX5 Cup Interlagos manual.acreplay
 --
+-- Qualifying runs on the same server as the race, so its name carries the race
+-- ID too. The session type is checked as well and only a race saves itself:
+-- qualifying sessions are not kept, their own autosave stays in replay/temp.
+--
 -- The writing is done by CSP's shared replay library: replay.saveReplay(name)
 -- appends .acreplay itself and writes straight into replay/, so nothing has to be
 -- renamed or moved afterwards. It is asked for once, on the way into the results
@@ -34,6 +38,11 @@ local GRACE_SECONDS = 120 -- how long a captured race ID stays usable after leav
 -- pause unless the car has stopped, and you cannot leave the server without
 -- stopping either, so a stop always turns up.
 local STOP_SPEED_KMH = 2 -- below this the car counts as stopped
+
+-- ac.SessionType, which is what tells a qualifying session on the race server
+-- apart from the race itself.
+local SESSION_RACE = 3
+local NON_RACE_SESSIONS = { [1] = 'practice', [2] = 'qualifying' }
 
 local settings = ac.storage({
   enabled = true,
@@ -262,6 +271,19 @@ local function clearToSave()
   return speed == nil or speed < STOP_SPEED_KMH
 end
 
+-- What kind of session just ended, when it was not a race: 'practice',
+-- 'qualifying', or 'not a race' for anything else. Nil means it was a race - or
+-- that CSP will not say, which the SDK warns can happen online. Either way we
+-- save: losing a race replay would be far worse than an extra file the race
+-- then overwrites.
+local function nonRaceKind(sim)
+  if ac.getSession == nil or type(sim.currentSessionIndex) ~= 'number' then return nil end
+  local ok, s = pcall(ac.getSession, sim.currentSessionIndex)
+  local t = ok and s ~= nil and s.type or nil
+  if type(t) ~= 'number' or t == SESSION_RACE then return nil end
+  return NON_RACE_SESSIONS[t] or 'not a race'
+end
+
 local function tick()
   local sim = ac.getSim()
 
@@ -296,12 +318,20 @@ local function tick()
     if over and autoSavedAt == nil and autoSaveResult == nil and settings.enabled
       and awaitingSince ~= nil then
       local recentlyOnline = lastOnlineAt ~= nil and (nowSeconds() - lastOnlineAt) <= GRACE_SECONDS
-      -- Only races save themselves; practice is only ever saved by hand.
+      -- Only races save themselves; practice and qualifying are only ever
+      -- saved by hand.
       local skip
       if not recentlyOnline then
         skip = 'session ended, but nothing seen online in the last ' .. GRACE_SECONDS .. ' s'
       elseif currentRaceId() == nil then
         skip = 'session ended, but only races are saved automatically'
+      else
+        -- Same server as the race, so the race ID is there all the same: the
+        -- session type is what tells qualifying apart from the race.
+        local kind = nonRaceKind(sim)
+        if kind ~= nil then
+          skip = 'session ended, but it was ' .. kind .. ' - only races are saved automatically'
+        end
       end
       if skip ~= nil then
         -- `over` stays true for as long as the results are up, so without this
@@ -353,9 +383,10 @@ local function statusText()
   end
 
   -- Waiting for the car to stop before the replay is written: say so, or
-  -- the window sits still and looks like it has done nothing.
-  if sessionOver and awaitingSince ~= nil and autoSaveResult == nil and settings.enabled
-    and currentRaceId() ~= nil
+  -- the window sits still and looks like it has done nothing. Not for a session
+  -- we have already decided to leave alone.
+  if sessionOver and awaitingSince ~= nil and autoSaveResult == nil and autoSkipReason == nil
+    and settings.enabled and currentRaceId() ~= nil
     and lastOnlineAt ~= nil and (nowSeconds() - lastOnlineAt) <= GRACE_SECONDS then
     local waited = math.floor(nowSeconds() - awaitingSince)
     return string.format('Waiting for you to stop before saving... (%d s)', waited)
@@ -363,6 +394,12 @@ local function statusText()
 
   if lastOutcome and (nowSeconds() - lastOutcomeAt) <= 60 then
     return lastOutcome
+  end
+
+  -- Something ended that is deliberately left alone: say why, or the window
+  -- just looks idle after the session.
+  if autoSkipReason ~= nil then
+    return autoSkipReason
   end
 
   if not settings.enabled then return 'Disabled.' end
@@ -461,9 +498,10 @@ function script.windowSettings()
   ui.separator()
   ui.text('Races are named with the race ID and saved the moment the car stops after')
   ui.text('the session ends - parked by yourself, or teleported to the pits.')
-  ui.text('Practice has no race ID, so it is only saved by hand with the button')
-  ui.text('in the main window, and is named with the date plus "manual".')
-  ui.text('The replay is written into replay as soon as the session ends.')
+  ui.text('Qualifying is not kept: only races are saved. Practice has no race ID, so')
+  ui.text('it is only saved by hand with the button in the main window, and comes out')
+  ui.text('with the date plus "manual" on the end.')
+  ui.text('The replay is written into replay/ once the car has stopped.')
   ui.text('replay/temp is never touched - if a save fails, AC\'s own autosave file')
   ui.text('is still there, under the name AC gave it.')
   ui.text('Local replays are never touched either.')
