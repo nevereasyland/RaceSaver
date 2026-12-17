@@ -16,6 +16,15 @@ you get:
   still be found in `replay/temp`, the autosave location, if you want them.
 - Never touches `replay/temp`.
 
+## Trimming the folder
+
+Settings has a limit on how many replays stay in `replay/`. Save while you're
+over it and the oldest go until you're back under — races and practice replays
+alike. `0` (the default) keeps everything; **Apply limit now** trims straight
+away.
+
+`replay/temp` and local replays are never counted and never removed.
+
 ## Install
 
 Grab the `.zip` from the [latest release](https://github.com/nevereasyland/RaceSaver/releases/latest).

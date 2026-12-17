@@ -25,10 +25,16 @@
 -- AC's own autosave file stays exactly where AC wrote it, for you to find. The
 -- manual button in the window is how practice replays get saved at all.
 --
+-- A limit on how many replays are kept in replay/ can be set in the settings.
+-- Once a save puts the folder over that number, the oldest replays in it are
+-- deleted to bring it back down. Everything in replay/ counts, race replays and
+-- practice replays alike - but nothing outside it: replay/temp and local
+-- replays are never counted and never removed.
+--
 -- Every decision is also appended to logs/RaceSaver-events.txt, which outlives the
 -- ac.log() lines CSP overwrites on each launch of AC.
 
-local VERSION = '3.1.0'
+local VERSION = '3.2.0'
 
 local GRACE_SECONDS = 120 -- how long a captured race ID stays usable after leaving an online session
 -- After the finish line the replay is not written straight away. The write is a
@@ -46,6 +52,7 @@ local NON_RACE_SESSIONS = { [1] = 'practice', [2] = 'qualifying' }
 
 local settings = ac.storage({
   enabled = true,
+  maxRaces = 0, -- how many replays to keep in replay/; 0 keeps every one of them
 })
 
 -- session info
@@ -67,6 +74,12 @@ local sessionOver = false  -- edge detector for "this session has finished"
 local awaitingSince = nil  -- when the results first appeared, for the status line
 local autoSavedAt = nil    -- when we saved this session ourselves
 local autoSaveResult = nil -- what saveReplay said about it
+
+-- the race limit
+local pruneLog = {}     -- newest first: what the limit has taken out
+local lastPrune = nil   -- how the most recent check went, for the settings window
+local replayCount = nil  -- replays in replay/, refreshed at most every few seconds
+local replayCountAt = nil
 
 -- CSP's replay library, if this script has the Game API access it needs.
 local replayLib, replayLibTried = nil, false
@@ -209,6 +222,129 @@ local function note(from, to, ok)
   while #history > 8 do table.remove(history) end
 end
 
+-- A replay, by extension. Case-insensitive: AC writes ".acreplay", but nothing
+-- stops a file copied in by hand arriving as ".ACREPLAY".
+local function isReplayFile(name)
+  return tostring(name or ''):lower():sub(-9) == '.acreplay'
+end
+
+-- Every replay sitting in replay/, oldest first. Naming does not come into it:
+-- this app's race IDs, the hand-named ones and the date-named practice saves
+-- are all counted and all eligible. Directories are skipped so something called
+-- "345999 backup" is neither counted nor a deletion candidate, and files with
+-- no readable timestamp are left out rather than sorted to the front where they
+-- would be deleted first.
+local function listReplays(dir)
+  local out = {}
+  for _, name in ipairs(io.scanDir(dir, '*') or {}) do
+    if isReplayFile(name) then
+      local path = joinPath(dir, name)
+      if not io.dirExists(path) then
+        local mtime = io.lastWriteTime(path)
+        if type(mtime) == 'number' and mtime > 0 then
+          out[#out + 1] = { path = path, name = name, mtime = mtime }
+        end
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.mtime ~= b.mtime then return a.mtime < b.mtime end
+    return a.name < b.name -- same second: still deterministic
+  end)
+  return out
+end
+
+local function replayDir()
+  local dir = ac.getFolder(ac.FolderID.Replays)
+  if type(dir) == 'string' and dir ~= '' then return dir end
+  return nil
+end
+
+-- Replays on disk, re-read at most every couple of seconds. io.scanDir
+-- plus a stat per file is not something to run on every frame of the settings
+-- window.
+local function replayCountNow()
+  local now = nowSeconds()
+  if replayCount ~= nil and replayCountAt ~= nil and (now - replayCountAt) < 2 then
+    return replayCount
+  end
+  replayCountAt = now
+  local dir = replayDir()
+  replayCount = dir and #listReplays(dir) or nil
+  return replayCount
+end
+
+-- Bring replay/ back down to the limit by deleting the oldest replays in it.
+-- `keepPath` is the file just written: it is counted, but never a candidate,
+-- so a limit of 1 means "keep only this one" rather than "delete everything".
+-- Only replay/ itself is looked at - replay/temp and local replays are never
+-- listed, so they can never be counted or removed.
+local function pruneRaces(keepPath)
+  local dir = replayDir()
+  if dir == nil then
+    lastPrune = 'Replay folder not found, nothing checked'
+    return false
+  end
+
+  local replays = listReplays(dir)
+  local limit = type(settings.maxRaces) == 'number' and math.floor(settings.maxRaces) or 0
+  replayCount = #replays
+  replayCountAt = nowSeconds()
+
+  if limit <= 0 then
+    lastPrune = #replays .. ' replays on disk, no limit set'
+    return false
+  end
+
+  if #replays <= limit then
+    lastPrune = #replays .. ' replays on disk, limit ' .. limit .. ' - nothing to remove'
+    return false
+  end
+
+  local total = #replays
+  local removed = {}
+  local blocked = nil
+  for _, item in ipairs(replays) do
+    if total <= limit then break end
+    if keepPath ~= nil and io.arePathsEqual(item.path, keepPath) then
+      -- the file that has just been written; counted above, never deleted
+    elseif io.fileInUse(item.path) then
+      -- Stopping rather than carrying on: carrying on would delete newer replays
+      -- to compensate for an older one that will not go, which is the opposite
+      -- of what the limit is for. Retried on the next save instead.
+      blocked = item.name .. ' is in use'
+      logEvent('replay limit: ' .. item.name .. ' is in use, nothing removed')
+      break
+    elseif io.deleteFile(item.path) then
+      total = total - 1
+      removed[#removed + 1] = item.name
+      logEvent('replay limit: removed ' .. item.name)
+    else
+      blocked = item.name .. ' could not be deleted'
+      logEvent('replay limit: could not remove ' .. item.name)
+      break
+    end
+  end
+
+  for _, name in ipairs(removed) do
+    table.insert(pruneLog, 1, 'Deleted ' .. name)
+  end
+  while #pruneLog > 6 do table.remove(pruneLog) end
+
+  replayCount = nil -- the folder changed, so the cached count is stale
+  replayCountAt = nil
+
+  if #removed > 0 then
+    lastPrune = string.format('Removed %d, %d left (limit %d)', #removed, total, limit)
+    if blocked then lastPrune = lastPrune .. '; stopped early: ' .. blocked end
+  else
+    lastPrune = 'Over the limit of ' .. limit .. ' but nothing removed'
+    if blocked then lastPrune = lastPrune .. '; ' .. blocked end
+  end
+  logEvent(lastPrune)
+  return #removed > 0
+end
+
 -- Ask CSP to write the replay itself, under the name we want, straight into the
 -- replay folder. On failure the window says so and the file stays where it was
 -- found: nothing is ever picked up out of replay/temp.
@@ -255,7 +391,13 @@ local function saveNow(tag)
 
   -- Records that a save happened, for the status line and the event log;
   -- nothing else keys off it any more.
-  if good then autoSavedAt = nowSeconds() end
+  if good then
+    autoSavedAt = nowSeconds()
+    -- Every save puts one more file in replay/, so every save checks the limit
+    -- - not just the races. A practice save can be what pushes it over.
+    local dir = replayDir()
+    pcall(pruneRaces, dir and joinPath(dir, base .. '.acreplay') or nil)
+  end
   return detail, good
 end
 
@@ -462,10 +604,6 @@ function script.windowMain(_)
   ui.text(statusText())
 
   ui.separator()
-  ui.header('Save now')
-  ui.text('Writes the replay into the replay folder under the race ID, or the date when')
-  ui.text('the server carries no race ID. This is the only way a practice replay gets')
-  ui.text('saved at all, and it comes out with "manual" on the end of the name.')
   if ui.button('Save replay now') then
     -- Escape hatch if the end-of-session detection ever misses one. Kept
     -- independent of `settings`, so it always works when asked.
@@ -491,18 +629,43 @@ function script.windowMain(_)
       end
     end
   end
+
+  -- Amber rather than red: this is the limit working, not a failure.
+  if #pruneLog > 0 then
+    ui.separator()
+    ui.header('Removed for the race limit')
+    for _, line in ipairs(pruneLog) do
+      ui.textColored(line, rgbm(1, 0.75, 0.4, 1))
+    end
+  end
 end
 
 function script.windowSettings()
   if ui.checkbox('Enabled', settings.enabled) then settings.enabled = not settings.enabled end
+
   ui.separator()
-  ui.text('Races are named with the race ID and saved the moment the car stops after')
-  ui.text('the session ends - parked by yourself, or teleported to the pits.')
-  ui.text('Qualifying is not kept: only races are saved. Practice has no race ID, so')
-  ui.text('it is only saved by hand with the button in the main window, and comes out')
-  ui.text('with the date plus "manual" on the end.')
-  ui.text('The replay is written into replay/ once the car has stopped.')
-  ui.text('replay/temp is never touched - if a save fails, AC\'s own autosave file')
-  ui.text('is still there, under the name AC gave it.')
-  ui.text('Local replays are never touched either.')
+  ui.header('Race limit')
+
+  local count = replayCountNow()
+  if count ~= nil then ui.text(count .. ' replay(s) in replay/') end
+
+  -- A slider rather than a text box: this is a count of files, and Ctrl+click
+  -- on a slider still lets an exact number be typed in. The trailing `true` is
+  -- integer mode - without it the slider hands back fractions and the label
+  -- shows them, which is no use for a count of files.
+  local v, changed = ui.slider('##raceLimit', settings.maxRaces, 0, 50,
+    'Keep %d replays', true)
+  if changed and type(v) == 'number' then
+    settings.maxRaces = math.max(0, math.floor(v + 0.5))
+  end
+  ui.text('0 keeps every replay.')
+
+  -- Lowering the limit would otherwise do nothing until the next race was
+  -- saved, which reads as the setting being broken.
+  if ui.button('Apply limit now') then
+    pcall(pruneRaces, nil)
+    logEvent('race limit applied by hand: ' .. (lastPrune or 'nothing to do'))
+  end
+  if lastPrune then ui.text(lastPrune) end
+  ui.text('Only replays in replay/ are removed')
 end
